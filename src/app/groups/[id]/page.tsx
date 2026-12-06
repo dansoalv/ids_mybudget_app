@@ -11,6 +11,7 @@ import { createInvitation, createSettlement, createSharedExpense, deleteGroup, d
 import { getAppUrl } from "@/lib/app-url";
 import { requireUser } from "@/lib/auth";
 import { readBillingAccess } from "@/lib/billing/entitlements";
+import { calculateSettlementSuggestions } from "@/lib/group-balances";
 import { formatMoney } from "@/lib/money";
 
 export default async function GroupDetailPage({
@@ -61,6 +62,25 @@ export default async function GroupDetailPage({
   const canEditGroup = billingAccess.hasPlus && canInvite;
   const canDeleteGroup = billingAccess.hasPlus && currentRole === "owner";
   const invitationUrl = query.invite ? `${getAppUrl()}/invite/${query.invite}` : null;
+  const balances = (balancesResult.data ?? []).flatMap((balance) =>
+    balance.user_id
+      ? [{ userId: balance.user_id, balanceCents: balance.balance_cents ?? 0 }]
+      : [],
+  );
+  const settlementSuggestions = calculateSettlementSuggestions(balances);
+  const transfersByMember = new Map<string, MemberTransfer[]>();
+  for (const suggestion of settlementSuggestions) {
+    appendMemberTransfer(transfersByMember, suggestion.payerId, {
+      counterpartyId: suggestion.payeeId,
+      amountCents: suggestion.amountCents,
+      direction: "pay",
+    });
+    appendMemberTransfer(transfersByMember, suggestion.payeeId, {
+      counterpartyId: suggestion.payerId,
+      amountCents: suggestion.amountCents,
+      direction: "receive",
+    });
+  }
 
   return (
     <div className="min-h-dvh bg-surface pb-[calc(6.5rem+env(safe-area-inset-bottom))] text-ink lg:pb-12">
@@ -77,18 +97,34 @@ export default async function GroupDetailPage({
         <section className="grid gap-5 md:grid-cols-3">
           <article className="rounded-[2rem] bg-gold p-6 text-ink md:col-span-2">
             <p className="text-sm font-bold text-ink/55">Balance del grupo</p>
+            <h2 className="mt-1 text-xl font-extrabold">Quién paga a quién</h2>
+            <p className="mt-1 text-sm leading-6 text-ink/60">Pagos sugeridos para que todos queden al corriente.</p>
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
-              {(balancesResult.data ?? []).map((balance) => {
-                const amount = balance.balance_cents ?? 0;
+              {balances.map((balance) => {
+                const amount = balance.balanceCents;
+                const memberTransfers = transfersByMember.get(balance.userId) ?? [];
                 return (
-                  <div key={balance.user_id} className="rounded-2xl bg-white/8 p-4">
-                    <p className="text-sm font-bold">{names.get(balance.user_id ?? "") ?? "Integrante"}</p>
+                  <div key={balance.userId} className="rounded-2xl bg-white/45 p-4">
+                    <p className="text-sm font-bold">{names.get(balance.userId) ?? "Integrante"}{balance.userId === user.id ? " (Tú)" : ""}</p>
                     <p className="mt-1 text-xl font-extrabold text-ink">{amount >= 0 ? "+" : "−"}{formatMoney(Math.abs(amount))}</p>
                     <p className="mt-1 text-xs text-ink/50">{amount > 0 ? "Debe recibir" : amount < 0 ? "Debe pagar" : "Al corriente"}</p>
+                    {memberTransfers.length > 0 ? (
+                      <div className="mt-3 space-y-2 border-t border-ink/10 pt-3">
+                        {memberTransfers.map((transfer) => (
+                          <div key={`${transfer.direction}-${transfer.counterpartyId}`} className="flex items-center justify-between gap-3 rounded-xl bg-white/65 px-3 py-2.5">
+                            <p className="min-w-0 truncate text-xs font-bold text-ink/65">
+                              {transfer.direction === "pay" ? "Pagar a" : "Recibir de"} {names.get(transfer.counterpartyId) ?? "Integrante"}
+                            </p>
+                            <p className="shrink-0 text-sm font-extrabold">{formatMoney(transfer.amountCents)}</p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
             </div>
+            {settlementSuggestions.length > 0 ? <p className="mt-4 text-xs font-semibold leading-5 text-ink/50">Las sugerencias usan los gastos y liquidaciones registrados hasta ahora.</p> : null}
           </article>
           <article className="rounded-[2rem] bg-white p-6 shadow-sm">
             <span className="grid size-11 place-items-center rounded-2xl bg-cream text-accent"><Users className="size-5" /></span>
@@ -219,4 +255,21 @@ function MemberSelect({ label, name, members, names, currentUserId }: { label: s
 
 function DeleteSharedExpenseForm({ groupId, transactionId, title, className }: { groupId: string; transactionId: string; title: string; className?: string }) {
   return <form action={deleteSharedExpense} className={className}><input type="hidden" name="groupId" value={groupId} /><input type="hidden" name="transactionId" value={transactionId} /><ConfirmDeleteButton message={`¿Eliminar “${title}” del grupo? También se recalcularán los saldos.`} label="Eliminar gasto" className="w-full" /></form>;
+}
+
+type MemberTransfer = {
+  counterpartyId: string;
+  amountCents: number;
+  direction: "pay" | "receive";
+};
+
+function appendMemberTransfer(
+  transfersByMember: Map<string, MemberTransfer[]>,
+  memberId: string,
+  transfer: MemberTransfer,
+) {
+  transfersByMember.set(memberId, [
+    ...(transfersByMember.get(memberId) ?? []),
+    transfer,
+  ]);
 }
