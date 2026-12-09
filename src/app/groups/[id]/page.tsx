@@ -24,12 +24,13 @@ export default async function GroupDetailPage({
   const { id } = await params;
   const query = await searchParams;
   const { supabase, user } = await requireUser();
-  const [groupResult, membersResult, transactionsResult, balancesResult, settlementsResult, billingAccess] = await Promise.all([
+  const [groupResult, membersResult, transactionsResult, balancesResult, settlementsResult, spendingResult, billingAccess] = await Promise.all([
     supabase.from("groups").select("id,name,kind,currency,owner_id").eq("id", id).single(),
     supabase.from("group_members").select("user_id,role,joined_at").eq("group_id", id).order("joined_at"),
     supabase.from("transactions").select("id,title,amount_cents,category,occurred_at,paid_by,created_by").eq("group_id", id).order("occurred_at", { ascending: false }).limit(20),
     supabase.from("group_member_balances").select("user_id,balance_cents").eq("group_id", id),
     supabase.from("settlements").select("id,payer_id,payee_id,amount_cents,note,settled_at,created_by").eq("group_id", id).order("settled_at", { ascending: false }).limit(20),
+    supabase.from("group_spending_totals").select("total_expense_cents,expense_count").eq("group_id", id).maybeSingle(),
     readBillingAccess(supabase, user.id),
   ]);
 
@@ -62,6 +63,8 @@ export default async function GroupDetailPage({
   const canEditGroup = billingAccess.hasPlus && canInvite;
   const canDeleteGroup = billingAccess.hasPlus && currentRole === "owner";
   const invitationUrl = query.invite ? `${getAppUrl()}/invite/${query.invite}` : null;
+  const totalExpenseCents = spendingResult.data?.total_expense_cents ?? 0;
+  const expenseCount = spendingResult.data?.expense_count ?? 0;
   const balances = (balancesResult.data ?? []).flatMap((balance) =>
     balance.user_id
       ? [{ userId: balance.user_id, balanceCents: balance.balance_cents ?? 0 }]
@@ -94,8 +97,15 @@ export default async function GroupDetailPage({
 
         {canInvite ? <div className="mb-6 flex justify-end">{canEditGroup ? <EditModal title="Administrar grupo" description="Cambia la información del grupo o elimínalo si eres el propietario." triggerLabel="Administrar grupo" triggerClassName="bg-white shadow-sm" icon="settings"><form action={updateGroup} className="grid gap-4"><input type="hidden" name="groupId" value={id} /><label className="block"><span className="text-sm font-bold">Nombre</span><input name="name" defaultValue={group.name} required minLength={2} maxLength={80} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 px-4" /></label><label className="block"><span className="text-sm font-bold">Tipo</span><select name="kind" defaultValue={group.kind} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-4"><option value="household">Hogar o pareja</option><option value="trip">Viaje</option><option value="friends">Amigos</option><option value="other">Otro</option></select></label><button className="min-h-12 rounded-xl bg-gold px-4 font-extrabold text-ink">Guardar grupo</button></form>{canDeleteGroup ? <form action={deleteGroup} className="mt-4 border-t border-slate-200 pt-4"><input type="hidden" name="groupId" value={id} /><ConfirmDeleteButton message={`¿Eliminar el grupo “${group.name}”? Se eliminarán permanentemente sus gastos, divisiones y liquidaciones.`} label="Eliminar grupo" className="w-full" /></form> : null}</EditModal> : <Link href="/profile#subscription" className="flex min-h-11 items-center gap-2 rounded-xl bg-cream px-4 text-sm font-extrabold text-ink"><Crown className="size-4" />Edición y eliminación con Plus</Link>}</div> : null}
 
-        <section className="grid gap-5 md:grid-cols-3">
-          <article className="rounded-[2rem] bg-gold p-6 text-ink md:col-span-2">
+        <section className="grid gap-5 lg:grid-cols-[240px_minmax(0,2fr)_minmax(220px,1fr)]">
+          <article className="rounded-[2rem] bg-navy p-6 text-white">
+            <span className="grid size-11 place-items-center rounded-2xl bg-white/12 text-gold"><ReceiptText className="size-5" /></span>
+            <p className="mt-5 text-sm font-bold text-white/65">Total gastado</p>
+            <p className="mt-2 text-3xl font-extrabold tracking-tight">{formatMoney(totalExpenseCents)}</p>
+            <p className="mt-2 text-sm font-semibold text-white/55">{expenseCount} {expenseCount === 1 ? "gasto registrado" : "gastos registrados"}</p>
+            <p className="mt-5 border-t border-white/10 pt-4 text-xs font-semibold leading-5 text-white/45">Acumulado histórico de este grupo.</p>
+          </article>
+          <article className="rounded-[2rem] bg-gold p-6 text-ink">
             <p className="text-sm font-bold text-ink/55">Balance del grupo</p>
             <h2 className="mt-1 text-xl font-extrabold">Quién paga a quién</h2>
             <p className="mt-1 text-sm leading-6 text-ink/60">Pagos sugeridos para que todos queden al corriente.</p>

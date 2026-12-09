@@ -314,6 +314,15 @@ export type Database = {
         };
         Relationships: [];
       };
+      group_spending_totals: {
+        Row: {
+          group_id: string | null;
+          currency: string | null;
+          expense_count: number | null;
+          total_expense_cents: number | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
       accept_group_invitation: {

@@ -1,11 +1,12 @@
 import Link from "next/link";
-import { Plus, Users } from "lucide-react";
+import { Plus, ReceiptText, Users } from "lucide-react";
 
 import { AppHeader } from "@/components/app-header";
 import { MobileNavigation } from "@/components/mobile-navigation";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { requireUser } from "@/lib/auth";
 import { readBillingAccess } from "@/lib/billing/entitlements";
+import { formatMoney } from "@/lib/money";
 
 import { createGroup } from "./actions";
 
@@ -14,14 +15,26 @@ export default async function GroupsPage({ searchParams }: { searchParams: Promi
   const configured = isSupabaseConfigured();
   let groups: { id: string; name: string; kind: string; owner_id?: string }[];
   let isAtFreeGroupLimit = false;
+  let spendingByGroup = new Map<string, { totalExpenseCents: number; expenseCount: number }>();
 
   if (configured) {
     const { supabase, user } = await requireUser();
-    const [groupsResult, billingAccess] = await Promise.all([
+    const [groupsResult, billingAccess, spendingResult] = await Promise.all([
       supabase.from("groups").select("id,name,kind,owner_id").is("archived_at", null).order("created_at"),
       readBillingAccess(supabase, user.id),
+      supabase.from("group_spending_totals").select("group_id,total_expense_cents,expense_count"),
     ]);
     groups = groupsResult.data ?? [];
+    spendingByGroup = new Map(
+      (spendingResult.data ?? []).flatMap((summary) =>
+        summary.group_id
+          ? [[summary.group_id, {
+              totalExpenseCents: summary.total_expense_cents ?? 0,
+              expenseCount: summary.expense_count ?? 0,
+            }]]
+          : [],
+      ),
+    );
     const ownedGroups = groups.filter((group) => group.owner_id === user.id).length;
     isAtFreeGroupLimit = !billingAccess.hasPlus && ownedGroups >= 1;
   } else {
@@ -29,6 +42,10 @@ export default async function GroupsPage({ searchParams }: { searchParams: Promi
       { id: "demo-casa", name: "Casa", kind: "household" },
       { id: "demo-viaje", name: "Viaje Oaxaca", kind: "trip" },
     ];
+    spendingByGroup = new Map([
+      ["demo-casa", { totalExpenseCents: 1_184_590, expenseCount: 8 }],
+      ["demo-viaje", { totalExpenseCents: 486_000, expenseCount: 5 }],
+    ]);
   }
 
   return (
@@ -40,13 +57,24 @@ export default async function GroupsPage({ searchParams }: { searchParams: Promi
           <h2 className="text-2xl font-extrabold">Gastos en equipo</h2>
           <p className="mt-2 text-slate-500">Crea un espacio para casa, viajes, pareja o amigos.</p>
           <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            {groups.map((group) => (
-              <Link key={group.id} href={configured ? `/groups/${group.id}` : "/groups"} className="rounded-[2rem] border border-slate-200/70 bg-white p-6 shadow-sm transition hover:-translate-y-1 hover:shadow-lg">
-                <span className="grid size-12 place-items-center rounded-2xl bg-aqua/25 text-brand"><Users className="size-6" /></span>
-                <h3 className="mt-5 text-lg font-extrabold">{group.name}</h3>
-                <p className="mt-1 text-sm capitalize text-slate-500">{group.kind}</p>
-              </Link>
-            ))}
+            {groups.map((group) => {
+              const spending = spendingByGroup.get(group.id) ?? { totalExpenseCents: 0, expenseCount: 0 };
+              return (
+                <Link key={group.id} href={configured ? `/groups/${group.id}` : "/groups"} className="rounded-[2rem] border border-slate-200/70 bg-white p-6 shadow-sm transition hover:-translate-y-1 hover:shadow-lg">
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="grid size-12 place-items-center rounded-2xl bg-aqua/25 text-brand"><Users className="size-6" /></span>
+                    <span className="grid size-9 place-items-center rounded-xl bg-cream text-accent"><ReceiptText className="size-4" /></span>
+                  </div>
+                  <h3 className="mt-5 text-lg font-extrabold">{group.name}</h3>
+                  <p className="mt-1 text-sm capitalize text-slate-500">{group.kind}</p>
+                  <div className="mt-5 border-t border-slate-100 pt-4">
+                    <p className="text-sm font-bold text-slate-500">Total gastado</p>
+                    <p className="mt-1 text-2xl font-extrabold tracking-tight">{formatMoney(spending.totalExpenseCents)}</p>
+                    <p className="mt-1 text-xs font-semibold text-slate-400">{spending.expenseCount} {spending.expenseCount === 1 ? "gasto registrado" : "gastos registrados"}</p>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
           {!configured ? <p className="mt-5 rounded-2xl bg-cream p-4 text-sm font-semibold text-ink">Vista demostrativa. Conecta Supabase para crear y compartir grupos reales.</p> : null}
         </section>
