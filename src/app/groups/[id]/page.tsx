@@ -13,23 +13,28 @@ import { requireUser } from "@/lib/auth";
 import { readBillingAccess } from "@/lib/billing/entitlements";
 import { calculateSettlementSuggestions } from "@/lib/group-balances";
 import { formatMoney } from "@/lib/money";
+import { buildGroupHistoryHref, getPageRange, getTotalPages, groupHistoryPageSize, parsePage, type GroupHistoryAnchor, type GroupHistoryPageParam } from "@/lib/pagination";
 
 export default async function GroupDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ invite?: string; error?: string; success?: string }>;
+  searchParams: Promise<{ invite?: string; error?: string; success?: string; expensesPage?: string; settlementsPage?: string }>;
 }) {
   const { id } = await params;
   const query = await searchParams;
+  const expensesPage = parsePage(query.expensesPage);
+  const settlementsPage = parsePage(query.settlementsPage);
+  const expensesRange = getPageRange(expensesPage);
+  const settlementsRange = getPageRange(settlementsPage);
   const { supabase, user } = await requireUser();
   const [groupResult, membersResult, transactionsResult, balancesResult, settlementsResult, spendingResult, billingAccess] = await Promise.all([
     supabase.from("groups").select("id,name,kind,currency,owner_id").eq("id", id).single(),
     supabase.from("group_members").select("user_id,role,joined_at").eq("group_id", id).order("joined_at"),
-    supabase.from("transactions").select("id,title,amount_cents,category,occurred_at,paid_by,created_by").eq("group_id", id).order("occurred_at", { ascending: false }).limit(20),
+    supabase.from("transactions").select("id,title,amount_cents,category,occurred_at,paid_by,created_by", { count: "exact" }).eq("group_id", id).order("occurred_at", { ascending: false }).range(expensesRange.from, expensesRange.to),
     supabase.from("group_member_balances").select("user_id,balance_cents").eq("group_id", id),
-    supabase.from("settlements").select("id,payer_id,payee_id,amount_cents,note,settled_at,created_by").eq("group_id", id).order("settled_at", { ascending: false }).limit(20),
+    supabase.from("settlements").select("id,payer_id,payee_id,amount_cents,note,settled_at,created_by", { count: "exact" }).eq("group_id", id).order("settled_at", { ascending: false }).range(settlementsRange.from, settlementsRange.to),
     supabase.from("group_spending_totals").select("total_expense_cents,expense_count").eq("group_id", id).maybeSingle(),
     readBillingAccess(supabase, user.id),
   ]);
@@ -178,8 +183,11 @@ export default async function GroupDetailPage({
           </section>
         ) : null}
 
-        <section className="mt-6 rounded-[2rem] bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-extrabold">Actividad reciente</h2>
+        <section id="group-expenses" className="scroll-mt-6 mt-6 rounded-[2rem] bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><h2 className="text-lg font-extrabold">Gastos registrados</h2><p className="mt-1 text-sm text-slate-500">Historial completo del grupo, ordenado del más reciente.</p></div>
+            <span className="rounded-full bg-aqua/25 px-3 py-1.5 text-xs font-extrabold text-ink">{transactionsResult.count ?? 0} en total</span>
+          </div>
           <div className="mt-4 divide-y divide-slate-100">
             {transactions.map((transaction) => {
               const isCreator = transaction.created_by === user.id;
@@ -189,7 +197,7 @@ export default async function GroupDetailPage({
               const transactionParticipantIds = participantIdsByTransaction.get(transaction.id) ?? [];
               return (
                 <div key={transaction.id} className="py-4">
-                  <div className="flex items-center gap-4"><span className="grid size-10 place-items-center rounded-2xl bg-aqua/20 text-brand"><ReceiptText className="size-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{transaction.title}</p><p className="text-xs text-slate-500">Pagó {names.get(transaction.paid_by ?? "") ?? "Integrante"} · {transactionParticipantIds.length} {transactionParticipantIds.length === 1 ? "participante" : "participantes"}</p></div><p className="font-extrabold">{formatMoney(transaction.amount_cents)}</p></div>
+                  <div className="flex items-center gap-4"><span className="grid size-10 place-items-center rounded-2xl bg-aqua/20 text-brand"><ReceiptText className="size-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{transaction.title}</p><p className="text-xs text-slate-500">Pagó {names.get(transaction.paid_by ?? "") ?? "Integrante"} · {transactionParticipantIds.length} {transactionParticipantIds.length === 1 ? "participante" : "participantes"} · {formatHistoryDate(transaction.occurred_at)}</p></div><p className="font-extrabold">{formatMoney(transaction.amount_cents)}</p></div>
                   {canEdit ? (
                     <div className="mt-3">
                       <EditModal title="Editar gasto compartido" description="Actualiza los datos y elige nuevamente quiénes participan." triggerLabel="Editar gasto" triggerClassName="w-full">
@@ -211,13 +219,16 @@ export default async function GroupDetailPage({
                 </div>
               );
             })}
-            {transactions.length === 0 ? <p className="py-8 text-center text-sm font-semibold text-slate-400">Aún no hay gastos en este grupo.</p> : null}
+            {transactions.length === 0 ? <p className="py-8 text-center text-sm font-semibold text-slate-400">No hay gastos en esta página.</p> : null}
           </div>
+          <GroupHistoryPagination groupId={id} page={expensesPage} totalCount={transactionsResult.count ?? 0} pageParam="expensesPage" otherPageParam="settlementsPage" otherPage={settlementsPage} anchor="group-expenses" label="Paginación de gastos" />
         </section>
 
-        <section className="mt-6 rounded-[2rem] bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-extrabold">Liquidaciones recientes</h2>
-          <p className="mt-1 text-sm text-slate-500">Pagos registrados entre integrantes del grupo.</p>
+        <section id="group-settlements" className="scroll-mt-6 mt-6 rounded-[2rem] bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><h2 className="text-lg font-extrabold">Pagos y liquidaciones</h2><p className="mt-1 text-sm text-slate-500">Historial completo de pagos entre integrantes.</p></div>
+            <span className="rounded-full bg-cream px-3 py-1.5 text-xs font-extrabold text-ink">{settlementsResult.count ?? 0} en total</span>
+          </div>
           <div className="mt-4 divide-y divide-slate-100">
             {(settlementsResult.data ?? []).map((settlement) => {
               const canManage = billingAccess.hasPlus && (settlement.created_by === user.id || currentRole === "owner" || currentRole === "admin");
@@ -225,13 +236,14 @@ export default async function GroupDetailPage({
               const payee = names.get(settlement.payee_id) ?? "Integrante";
               return (
                 <div key={settlement.id} className="py-4">
-                  <div className="flex items-center gap-4"><span className="grid size-10 place-items-center rounded-2xl bg-cream text-brand"><HandCoins className="size-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{payer} pagó a {payee}</p><p className="truncate text-xs text-slate-500">{settlement.note || "Sin nota"}</p></div><p className="font-extrabold">{formatMoney(settlement.amount_cents)}</p></div>
+                  <div className="flex items-center gap-4"><span className="grid size-10 place-items-center rounded-2xl bg-cream text-brand"><HandCoins className="size-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{payer} pagó a {payee}</p><p className="truncate text-xs text-slate-500">{settlement.note || "Sin nota"} · {formatHistoryDate(settlement.settled_at)}</p></div><p className="font-extrabold">{formatMoney(settlement.amount_cents)}</p></div>
                   {canManage ? <div className="mt-3"><EditModal title="Editar liquidación" description={`${payer} pagó a ${payee}. Puedes corregir el importe, la fecha o la nota.`} triggerLabel="Editar liquidación" triggerClassName="w-full"><form action={updateSettlement} className="grid gap-3 sm:grid-cols-2"><input type="hidden" name="groupId" value={id} /><input type="hidden" name="settlementId" value={settlement.id} /><label className="block"><span className="text-sm font-bold">Importe</span><input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" defaultValue={(settlement.amount_cents / 100).toFixed(2)} required className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3" /></label><label className="block"><span className="text-sm font-bold">Fecha</span><input name="settledOn" type="date" defaultValue={settlement.settled_at.slice(0, 10)} required className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3" /></label><label className="block sm:col-span-2"><span className="text-sm font-bold">Nota</span><input name="note" defaultValue={settlement.note ?? ""} maxLength={300} className="mt-2 min-h-12 w-full rounded-xl border border-slate-200 bg-white px-3" /></label><button className="min-h-12 rounded-xl bg-gold px-4 font-extrabold text-ink sm:col-span-2">Guardar cambios</button></form><form action={deleteSettlement} className="mt-4 border-t border-slate-200 pt-4"><input type="hidden" name="groupId" value={id} /><input type="hidden" name="settlementId" value={settlement.id} /><ConfirmDeleteButton message={`¿Eliminar la liquidación de ${payer} a ${payee}? Los balances se recalcularán.`} label="Eliminar liquidación" className="w-full" /></form></EditModal></div> : null}
                 </div>
               );
             })}
-            {(settlementsResult.data ?? []).length === 0 ? <p className="py-8 text-center text-sm font-semibold text-slate-400">Aún no hay liquidaciones en este grupo.</p> : null}
+            {(settlementsResult.data ?? []).length === 0 ? <p className="py-8 text-center text-sm font-semibold text-slate-400">No hay pagos en esta página.</p> : null}
           </div>
+          <GroupHistoryPagination groupId={id} page={settlementsPage} totalCount={settlementsResult.count ?? 0} pageParam="settlementsPage" otherPageParam="expensesPage" otherPage={expensesPage} anchor="group-settlements" label="Paginación de pagos y liquidaciones" />
         </section>
       </main>
       <MobileNavigation active="groups" />
@@ -265,6 +277,52 @@ function MemberSelect({ label, name, members, names, currentUserId }: { label: s
 
 function DeleteSharedExpenseForm({ groupId, transactionId, title, className }: { groupId: string; transactionId: string; title: string; className?: string }) {
   return <form action={deleteSharedExpense} className={className}><input type="hidden" name="groupId" value={groupId} /><input type="hidden" name="transactionId" value={transactionId} /><ConfirmDeleteButton message={`¿Eliminar “${title}” del grupo? También se recalcularán los saldos.`} label="Eliminar gasto" className="w-full" /></form>;
+}
+
+function GroupHistoryPagination({
+  groupId,
+  page,
+  totalCount,
+  pageParam,
+  otherPageParam,
+  otherPage,
+  anchor,
+  label,
+}: {
+  groupId: string;
+  page: number;
+  totalCount: number;
+  pageParam: GroupHistoryPageParam;
+  otherPageParam: GroupHistoryPageParam;
+  otherPage: number;
+  anchor: GroupHistoryAnchor;
+  label: string;
+}) {
+  const totalPages = getTotalPages(totalCount);
+  if (totalPages <= 1) return null;
+
+  const buildHref = (targetPage: number) => buildGroupHistoryHref({
+    groupId,
+    pageParam,
+    targetPage,
+    otherPageParam,
+    otherPage,
+    anchor,
+  });
+
+  return (
+    <nav className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5" aria-label={label}>
+      <p className="text-sm font-bold text-slate-500">Página {page} de {totalPages} · {groupHistoryPageSize} por página</p>
+      <div className="flex gap-2">
+        {page > 1 ? <Link href={buildHref(page - 1)} className="flex min-h-11 items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-extrabold text-ink">Anterior</Link> : <span className="flex min-h-11 items-center rounded-xl bg-slate-100 px-4 text-sm font-extrabold text-slate-300">Anterior</span>}
+        {page < totalPages ? <Link href={buildHref(page + 1)} className="flex min-h-11 items-center rounded-xl bg-gold px-4 text-sm font-extrabold text-ink">Siguiente</Link> : <span className="flex min-h-11 items-center rounded-xl bg-slate-100 px-4 text-sm font-extrabold text-slate-300">Siguiente</span>}
+      </div>
+    </nav>
+  );
+}
+
+function formatHistoryDate(value: string) {
+  return new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value));
 }
 
 type MemberTransfer = {
