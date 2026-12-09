@@ -5,6 +5,7 @@ import { useFormStatus } from "react-dom";
 import type { LucideIcon } from "lucide-react";
 import {
   BadgeCheck,
+  Building2,
   CalendarDays,
   Check,
   Coins,
@@ -14,6 +15,7 @@ import {
   Gift,
   Languages,
   LogOut,
+  LockKeyhole,
   Mail,
   MapPin,
   ShieldCheck,
@@ -24,7 +26,9 @@ import {
 } from "lucide-react";
 
 import { signOut } from "@/app/login/actions";
+import { deleteTransferAccount, saveTransferAccount } from "@/app/profile/actions";
 import { createCheckoutSession, createCustomerPortalSession } from "@/app/profile/billing-actions";
+import { ConfirmDeleteButton } from "@/components/confirm-delete-button";
 import {
   billingPlans,
   formatPrice,
@@ -32,6 +36,7 @@ import {
   getPlanPriceCents,
   type BillingInterval,
 } from "@/lib/billing/plans";
+import { maskClabe } from "@/lib/clabe";
 import { cn } from "@/lib/utils";
 
 export type ProfileData = {
@@ -51,6 +56,11 @@ export type ProfileData = {
   hasBillingCustomer: boolean;
   billingEnabled: boolean;
   ownedGroupCount: number;
+  transferAccount: {
+    accountHolderName: string;
+    bankName: string;
+    clabe: string;
+  } | null;
   mode: "demo" | "live";
 };
 
@@ -96,7 +106,7 @@ const planDetails: Array<{
 ];
 const freePlan = planDetails[0]!;
 
-export function ProfileContent({ profile, billingNotice }: { profile: ProfileData; billingNotice?: string }) {
+export function ProfileContent({ profile, billingNotice, transferNotice }: { profile: ProfileData; billingNotice?: string; transferNotice?: string }) {
   const [section, setSection] = useState<ProfileSection>("account");
   const [selectedPlan, setSelectedPlan] = useState<PlanId>(profile.subscriptionPlan);
   const initials = profile.displayName
@@ -110,6 +120,7 @@ export function ProfileContent({ profile, billingNotice }: { profile: ProfileDat
   useEffect(() => {
     function applyHash() {
       if (window.location.hash === "#subscription") setSection("subscription");
+      if (window.location.hash === "#transfer-account") setSection("account");
     }
 
     applyHash();
@@ -146,7 +157,7 @@ export function ProfileContent({ profile, billingNotice }: { profile: ProfileDat
       </div>
 
       <div className="mt-5">
-        {section === "account" ? <AccountPanel profile={profile} /> : <SubscriptionPanel profile={profile} selectedPlan={selectedPlan} onSelectPlan={setSelectedPlan} billingNotice={billingNotice} />}
+        {section === "account" ? <AccountPanel profile={profile} transferNotice={transferNotice} /> : <SubscriptionPanel profile={profile} selectedPlan={selectedPlan} onSelectPlan={setSelectedPlan} billingNotice={billingNotice} />}
       </div>
     </>
   );
@@ -160,7 +171,7 @@ function SectionTab({ active, icon: Icon, onClick, children }: { active: boolean
   );
 }
 
-function AccountPanel({ profile }: { profile: ProfileData }) {
+function AccountPanel({ profile, transferNotice }: { profile: ProfileData; transferNotice?: string }) {
   return (
     <section role="tabpanel" aria-label="Cuenta" className="grid gap-5 lg:grid-cols-[1fr_0.68fr]">
       <article className="rounded-[2rem] border border-slate-200/70 bg-white p-5 shadow-sm sm:p-7">
@@ -186,8 +197,60 @@ function AccountPanel({ profile }: { profile: ProfileData }) {
           </form>
         ) : null}
       </aside>
+
+      <article id="transfer-account" className="scroll-mt-6 rounded-[2rem] border border-slate-200/70 bg-white p-5 shadow-sm sm:p-7 lg:col-span-2">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="grid size-11 place-items-center rounded-2xl bg-aqua/25 text-brand"><Building2 className="size-5" /></span>
+            <div><p className="text-sm font-bold text-ink/65">Transferencias</p><h2 className="text-xl font-extrabold">Datos para recibir pagos</h2></div>
+          </div>
+          <span className="flex items-center gap-2 rounded-full bg-cream px-3 py-2 text-xs font-extrabold text-ink"><LockKeyhole className="size-4" />Sólo tú puedes verlos</span>
+        </div>
+        <p className="mt-4 max-w-3xl text-sm leading-6 text-slate-500">Guarda la cuenta donde quieres recibir futuras liquidaciones. Por ahora estos datos permanecen privados y no se comparten automáticamente con otros integrantes.</p>
+
+        {transferNotice ? <TransferNotice notice={transferNotice} /> : null}
+
+        <form action={saveTransferAccount} className="mt-5 grid gap-4 md:grid-cols-2">
+          <label className="block">
+            <span className="text-sm font-bold text-ink">Nombre del titular</span>
+            <input name="accountHolderName" defaultValue={profile.transferAccount?.accountHolderName ?? profile.displayName} required minLength={2} maxLength={120} autoComplete="name" placeholder="Como aparece en la cuenta" disabled={profile.mode !== "live"} className="mt-2 min-h-13 w-full rounded-2xl border border-slate-200 bg-white px-4 outline-none focus:border-teal disabled:bg-slate-50 disabled:text-slate-400" />
+          </label>
+          <label className="block">
+            <span className="text-sm font-bold text-ink">Banco</span>
+            <input name="bankName" defaultValue={profile.transferAccount?.bankName ?? ""} required minLength={2} maxLength={80} placeholder="Ej. BBVA, Santander, Nu" disabled={profile.mode !== "live"} className="mt-2 min-h-13 w-full rounded-2xl border border-slate-200 bg-white px-4 outline-none focus:border-teal disabled:bg-slate-50 disabled:text-slate-400" />
+          </label>
+          <label className="block md:col-span-2">
+            <span className="flex items-center justify-between gap-3 text-sm font-bold text-ink"><span>CLABE interbancaria</span>{profile.transferAccount ? <span className="text-xs text-slate-400">Guardada: {maskClabe(profile.transferAccount.clabe)}</span> : null}</span>
+            <input name="clabe" defaultValue={profile.transferAccount?.clabe ?? ""} required inputMode="numeric" pattern="[0-9]{18}" minLength={18} maxLength={18} autoComplete="off" placeholder="18 dígitos" disabled={profile.mode !== "live"} aria-describedby="clabe-help" className="mt-2 min-h-13 w-full rounded-2xl border border-slate-200 bg-white px-4 font-semibold tracking-[0.08em] outline-none focus:border-teal disabled:bg-slate-50 disabled:text-slate-400" />
+            <span id="clabe-help" className="mt-2 block text-xs font-semibold leading-5 text-slate-400">Validaremos los 18 dígitos y el dígito verificador antes de guardar.</span>
+          </label>
+          {profile.mode === "live" ? <TransferAccountSubmitButton hasAccount={Boolean(profile.transferAccount)} /> : <button type="button" disabled className="min-h-13 rounded-2xl bg-slate-100 px-5 font-extrabold text-ink/45 md:col-span-2">Disponible al conectar Supabase</button>}
+        </form>
+
+        {profile.mode === "live" && profile.transferAccount ? (
+          <form action={deleteTransferAccount} className="mt-4 border-t border-slate-100 pt-4">
+            <ConfirmDeleteButton message="¿Eliminar tus datos para transferencias? Dejarán de estar disponibles para futuras liquidaciones." label="Eliminar datos bancarios" className="w-full sm:w-auto" />
+          </form>
+        ) : null}
+      </article>
     </section>
   );
+}
+
+function TransferAccountSubmitButton({ hasAccount }: { hasAccount: boolean }) {
+  const { pending } = useFormStatus();
+  return <button disabled={pending} className="min-h-13 rounded-2xl bg-gold px-5 font-extrabold text-ink disabled:opacity-60 md:col-span-2">{pending ? "Guardando…" : hasAccount ? "Actualizar datos bancarios" : "Guardar datos bancarios"}</button>;
+}
+
+function TransferNotice({ notice }: { notice: string }) {
+  const messages: Record<string, string> = {
+    saved: "Tus datos para transferencias se guardaron correctamente.",
+    deleted: "Eliminamos tus datos para transferencias.",
+    invalid: "Revisa el nombre, el banco y la CLABE. La CLABE debe tener 18 dígitos válidos.",
+    error: "No pudimos guardar los datos. Intenta nuevamente.",
+  };
+  const isError = notice === "invalid" || notice === "error";
+  return <p className={cn("mt-5 rounded-2xl px-4 py-3 text-sm font-bold", isError ? "bg-accent/15 text-ink" : "bg-aqua/30 text-ink")} role={isError ? "alert" : "status"}>{messages[notice] ?? "Cambios guardados."}</p>;
 }
 
 function InfoTile({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {

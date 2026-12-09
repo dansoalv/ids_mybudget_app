@@ -12,15 +12,15 @@ import { ProfileContent, type ProfileData } from "./profile-content";
 export const metadata: Metadata = { title: "Perfil" };
 export const dynamic = "force-dynamic";
 
-export default async function ProfilePage({ searchParams }: { searchParams: Promise<{ billing?: string }> }) {
+export default async function ProfilePage({ searchParams }: { searchParams: Promise<{ billing?: string; transfer?: string }> }) {
   const profile = await readProfile();
-  const { billing } = await searchParams;
+  const { billing, transfer } = await searchParams;
 
   return (
     <div className="min-h-dvh bg-surface pb-[calc(6.5rem+env(safe-area-inset-bottom))] text-ink lg:pb-12">
       <AppHeader title="Perfil" />
       <main className="mx-auto max-w-6xl px-5 py-6 sm:px-8 lg:py-9">
-        <ProfileContent profile={profile} billingNotice={billing} />
+        <ProfileContent profile={profile} billingNotice={billing} transferNotice={transfer} />
       </main>
       <MobileNavigation active="profile" />
     </div>
@@ -46,12 +46,13 @@ async function readProfile(): Promise<ProfileData> {
       hasBillingCustomer: false,
       billingEnabled: false,
       ownedGroupCount: 1,
+      transferAccount: null,
       mode: "demo",
     };
   }
 
   const { supabase, user } = await requireUser();
-  const [profileResult, subscriptionResult, groupsResult] = await Promise.all([
+  const [profileResult, subscriptionResult, groupsResult, transferAccountResult] = await Promise.all([
     supabase
       .from("profiles")
       .select("display_name,default_currency,locale,timezone,created_at")
@@ -63,6 +64,11 @@ async function readProfile(): Promise<ProfileData> {
       .eq("user_id", user.id)
       .maybeSingle(),
     supabase.from("groups").select("id", { count: "exact", head: true }).eq("owner_id", user.id).is("archived_at", null),
+    supabase
+      .from("transfer_accounts")
+      .select("account_holder_name,bank_name,clabe")
+      .eq("user_id", user.id)
+      .maybeSingle(),
   ]);
 
   if (profileResult.error || !profileResult.data) {
@@ -94,6 +100,11 @@ async function readProfile(): Promise<ProfileData> {
     hasBillingCustomer: Boolean(subscription?.stripe_customer_id),
     billingEnabled: isStripeCheckoutConfigured(),
     ownedGroupCount: groupsResult.count ?? 0,
+    transferAccount: transferAccountResult.data ? {
+      accountHolderName: transferAccountResult.data.account_holder_name,
+      bankName: transferAccountResult.data.bank_name,
+      clabe: transferAccountResult.data.clabe,
+    } : null,
     mode: "live",
   };
 }

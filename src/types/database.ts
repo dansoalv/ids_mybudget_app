@@ -33,6 +33,26 @@ export type Database = {
         Update: Partial<Database["public"]["Tables"]["profiles"]["Insert"]>;
         Relationships: [];
       };
+      transfer_accounts: {
+        Row: {
+          user_id: string;
+          account_holder_name: string;
+          bank_name: string;
+          clabe: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          user_id: string;
+          account_holder_name: string;
+          bank_name: string;
+          clabe: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: Partial<Database["public"]["Tables"]["transfer_accounts"]["Insert"]>;
+        Relationships: [];
+      };
       subscriptions: {
         Row: {
           user_id: string;
