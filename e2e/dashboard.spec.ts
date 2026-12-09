@@ -4,7 +4,7 @@ test("muestra el resumen y registra un movimiento en modo demo", async ({ page }
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: /Hola,/ })).toBeVisible();
-  await expect(page.getByText("Balance disponible")).toBeVisible();
+  await expect(page.getByText("Balance personal disponible")).toBeVisible();
 
   await page.getByRole("button", { name: /Nuevo movimiento|Agregar movimiento/ }).first().click();
   await page.getByPlaceholder("0.00").fill("125.50");
@@ -63,12 +63,12 @@ test("consulta los módulos informativos de movimientos y plan", async ({ page }
   await page.goto("/transactions");
   await expect(page.getByRole("heading", { name: "Todo tu mes, en orden" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Historial" })).toBeVisible();
-  await expect(page.getByText("Solo consulta")).toBeVisible();
+  await expect(page.getByText(/Consulta, corrige o elimina los movimientos/)).toBeVisible();
 
   await page.goto("/plan");
   await expect(page.getByRole("heading", { name: /Una referencia sencilla/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Distribución 50/30/20" })).toBeVisible();
-  await expect(page.getByText("Próxima etapa")).toBeVisible();
+  await expect(page.getByText("También en camino")).toBeVisible();
 });
 
 test("mantiene los controles dentro del viewport móvil", async ({ page }) => {
