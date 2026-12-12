@@ -197,6 +197,7 @@ export type Database = {
           occurred_at: string;
           recurring_transaction_id: string | null;
           recurrence_date: string | null;
+          budget_item_id: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -215,10 +216,38 @@ export type Database = {
           occurred_at?: string;
           recurring_transaction_id?: string | null;
           recurrence_date?: string | null;
+          budget_item_id?: string | null;
           created_at?: string;
           updated_at?: string;
         };
         Update: Partial<Database["public"]["Tables"]["transactions"]["Insert"]>;
+        Relationships: [];
+      };
+      budget_months: {
+        Row: {
+          user_id: string;
+          month: string;
+          income_cents: number;
+          frequency: "monthly" | "semimonthly" | "weekly";
+          weekday: number | null;
+        };
+        Insert: Omit<Database["public"]["Tables"]["budget_months"]["Row"], "weekday"> & { weekday?: number | null };
+        Update: Partial<Database["public"]["Tables"]["budget_months"]["Insert"]>;
+        Relationships: [];
+      };
+      budget_items: {
+        Row: { id: string; user_id: string; name: string; category: string; archived_at: string | null };
+        Insert: { id?: string; user_id: string; name: string; category: string; archived_at?: string | null };
+        Update: Partial<Database["public"]["Tables"]["budget_items"]["Insert"]>;
+        Relationships: [];
+      };
+      budget_month_lines: {
+        Row: {
+          user_id: string; month: string; budget_item_id: string; name: string; category: string;
+          kind: "fixed" | "variable"; amount_cents: number; due_day: number | null;
+        };
+        Insert: Omit<Database["public"]["Tables"]["budget_month_lines"]["Row"], "due_day"> & { due_day?: number | null };
+        Update: Partial<Database["public"]["Tables"]["budget_month_lines"]["Insert"]>;
         Relationships: [];
       };
       monthly_budgets: {
@@ -345,6 +374,25 @@ export type Database = {
       };
     };
     Functions: {
+      save_personal_budget_line: {
+        Args: {
+          p_month: string; p_item_id: string | null; p_name: string | null; p_category: string | null;
+          p_kind: string; p_amount_cents: number; p_due_day: number | null;
+        };
+        Returns: string;
+      };
+      get_personal_plan_actuals: {
+        Args: { p_end_month: string; p_month_count: number };
+        Returns: Json;
+      };
+      get_personal_plan_history: {
+        Args: { p_first_month: string; p_last_month: string };
+        Returns: { month: string; planned_cents: number }[];
+      };
+      copy_personal_budget_month: {
+        Args: { p_source_month: string; p_target_month: string };
+        Returns: string[];
+      };
       accept_group_invitation: {
         Args: { p_token: string };
         Returns: string;

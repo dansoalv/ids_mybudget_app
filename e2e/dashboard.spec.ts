@@ -59,16 +59,16 @@ test("permite iniciar el flujo de recuperación de contraseña", async ({ page }
   await expect(page.getByText(/Si existe una cuenta con ese correo/)).toBeVisible();
 });
 
-test("consulta los módulos informativos de movimientos y plan", async ({ page }) => {
+test("consulta movimientos y abre la guía opcional del plan", async ({ page }) => {
   await page.goto("/transactions");
   await expect(page.getByRole("heading", { name: "Todo tu mes, en orden" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Historial" })).toBeVisible();
   await expect(page.getByText(/Consulta, corrige o elimina los movimientos/)).toBeVisible();
 
   await page.goto("/plan");
-  await expect(page.getByRole("heading", { name: /Una referencia sencilla/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Presupuesto mensual" })).toBeVisible();
+  await page.getByText("Guía 50/30/20", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Distribución 50/30/20" })).toBeVisible();
-  await expect(page.getByText("También en camino")).toBeVisible();
 });
 
 test("mantiene los controles dentro del viewport móvil", async ({ page }) => {

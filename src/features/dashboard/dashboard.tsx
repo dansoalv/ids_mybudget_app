@@ -56,11 +56,14 @@ const navigation = [
 type DashboardProps = {
   initialTransactions: Transaction[];
   initialSharedBalances: import("@/types/finance").SharedBalance[];
-  user: { displayName: string; initials: string };
+  user: { id?: string; displayName: string; initials: string };
   dataMode: "demo" | "live";
+  budgetItems?: BudgetItemOption[];
 };
 
-export function Dashboard({ initialTransactions, initialSharedBalances, user, dataMode }: DashboardProps) {
+type BudgetItemOption = { id: string; name: string; category: string };
+
+export function Dashboard({ initialTransactions, initialSharedBalances, user, dataMode, budgetItems = [] }: DashboardProps) {
   const [transactions, setTransactions] = useState(initialTransactions);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -87,6 +90,7 @@ export function Dashboard({ initialTransactions, initialSharedBalances, user, da
       category: transaction.category,
       type: transaction.type,
       occurredAt: transaction.occurredAt,
+      budgetItemId: transaction.budgetItemId,
     };
 
     try {
@@ -100,7 +104,7 @@ export function Dashboard({ initialTransactions, initialSharedBalances, user, da
       setNotice("Movimiento guardado y sincronizado");
     } catch (error) {
       if (error instanceof TypeError || !navigator.onLine) {
-        await queueTransaction(payload);
+        await queueTransaction({ ...payload, queuedOwnerId: user.id });
         setNotice("Guardado sin conexión · se sincronizará después");
       } else {
         setTransactions((current) => current.filter((item) => item.id !== transaction.id));
@@ -238,10 +242,10 @@ export function Dashboard({ initialTransactions, initialSharedBalances, user, da
                   <h2 className="text-lg font-extrabold tracking-tight">Movimientos recientes</h2>
                   <p className="mt-1 text-sm text-slate-500">Sólo tu actividad personal</p>
                 </div>
-                <button type="button" className="flex min-h-11 items-center gap-1 rounded-xl px-3 text-sm font-bold text-ink hover:bg-aqua/35">
+                <Link href="/transactions" className="flex min-h-11 items-center gap-1 rounded-xl px-3 text-sm font-bold text-ink hover:bg-aqua/35">
                   Ver todos
                   <ChevronRight className="size-4" aria-hidden="true" />
-                </button>
+                </Link>
               </div>
 
               <div className="mt-4 divide-y divide-slate-100">
@@ -340,7 +344,7 @@ export function Dashboard({ initialTransactions, initialSharedBalances, user, da
       </nav>
 
       {isFormOpen ? (
-        <QuickTransactionForm onClose={() => setIsFormOpen(false)} onCreate={addTransaction} />
+        <QuickTransactionForm onClose={() => setIsFormOpen(false)} onCreate={addTransaction} budgetItems={budgetItems} />
       ) : null}
 
       <div className="safe-notice pointer-events-none fixed inset-x-4 z-50 flex justify-center" aria-live="polite">
@@ -416,12 +420,16 @@ function Legend({ color, label, value }: { color: string; label: string; value: 
 function QuickTransactionForm({
   onClose,
   onCreate,
+  budgetItems,
 }: {
   onClose: () => void;
   onCreate: (transaction: Transaction) => void | Promise<void>;
+  budgetItems: BudgetItemOption[];
 }) {
   const [type, setType] = useState<TransactionType>("expense");
   const [error, setError] = useState<string | null>(null);
+  const [category, setCategory] = useState("food");
+  const [budgetItemId, setBudgetItemId] = useState("");
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -444,7 +452,7 @@ function QuickTransactionForm({
     const result = createTransactionSchema.safeParse({
       title: formData.get("title"),
       amount: formData.get("amount"),
-      category: formData.get("category"),
+      category: type === "income" ? "salary" : category,
       type,
       scope: "personal",
     });
@@ -463,6 +471,7 @@ function QuickTransactionForm({
       scope: result.data.scope,
       category: result.data.category,
       occurredAt: new Date().toISOString(),
+      budgetItemId: type === "expense" && budgetItemId ? budgetItemId : null,
     });
   }
 
@@ -482,7 +491,7 @@ function QuickTransactionForm({
         <form action={handleSubmit} onFocusCapture={keepFieldVisible} className="mt-6">
           <div className="grid grid-cols-2 rounded-2xl bg-slate-100 p-1">
             {(["expense", "income"] as const).map((option) => (
-              <button key={option} type="button" onClick={() => setType(option)} className={cn("min-h-11 rounded-xl text-sm font-extrabold transition", type === option ? "bg-white text-slate-950 shadow-sm" : "text-slate-500")}>
+              <button key={option} type="button" onClick={() => { setType(option); if (option === "income") setBudgetItemId(""); }} className={cn("min-h-11 rounded-xl text-sm font-extrabold transition", type === option ? "bg-white text-slate-950 shadow-sm" : "text-slate-500")}>
                 {option === "expense" ? "Gasto" : "Ingreso"}
               </button>
             ))}
@@ -505,8 +514,8 @@ function QuickTransactionForm({
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="text-sm font-bold text-slate-700">Categoría</span>
-              <select name="category" defaultValue={type === "income" ? "salary" : "food"} className="mt-2 min-h-13 w-full appearance-none rounded-2xl border border-slate-200 bg-[linear-gradient(45deg,transparent_50%,#0D3B66_50%),linear-gradient(135deg,#0D3B66_50%,transparent_50%)] bg-[position:calc(100%-20px)_22px,calc(100%-15px)_22px] bg-[size:5px_5px,5px_5px] bg-no-repeat px-4 text-sm font-semibold outline-none focus:border-teal focus:ring-4 focus:ring-aqua/20">
-                {Object.entries(categoryMeta).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
+              <select name="category" value={type === "income" ? "salary" : category} onChange={(event) => setCategory(event.target.value)} className="mt-2 min-h-13 w-full appearance-none rounded-2xl border border-slate-200 bg-[linear-gradient(45deg,transparent_50%,#0D3B66_50%),linear-gradient(135deg,#0D3B66_50%,transparent_50%)] bg-[position:calc(100%-20px)_22px,calc(100%-15px)_22px] bg-[size:5px_5px,5px_5px] bg-no-repeat px-4 text-sm font-semibold outline-none focus:border-teal focus:ring-4 focus:ring-aqua/20">
+                {Object.entries(categoryMeta).filter(([value]) => type === "income" ? value === "salary" : value !== "salary").map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
               </select>
             </label>
             <div>
@@ -515,6 +524,19 @@ function QuickTransactionForm({
               <Link href="/groups" className="mt-2 block text-xs font-bold text-ink underline underline-offset-4">Registra gastos compartidos desde Grupos →</Link>
             </div>
           </div>
+
+          {type === "expense" && budgetItems.length ? <label className="mt-4 block">
+            <span className="text-sm font-bold">Rubro del plan (opcional)</span>
+            <select value={budgetItemId} onChange={(event) => {
+              const id = event.target.value;
+              setBudgetItemId(id);
+              const item = budgetItems.find((entry) => entry.id === id);
+              if (item) setCategory(item.category);
+            }} className="mt-2 min-h-12 w-full rounded-xl border border-ink/15 px-3 text-base">
+              <option value="">Sin rubro</option>
+              {budgetItems.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label> : null}
 
           {error ? <p className="mt-4 rounded-xl bg-accent/15 px-4 py-3 text-sm font-semibold text-ink" role="alert">{error}</p> : null}
 

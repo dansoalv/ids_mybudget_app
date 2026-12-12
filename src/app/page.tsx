@@ -1,6 +1,7 @@
 import { Dashboard } from "@/features/dashboard/dashboard";
 import { personalTransactions, sharedBalances } from "@/features/dashboard/demo-data";
 import { requireUser } from "@/lib/auth";
+import { readAllPages } from "@/lib/read-all-pages";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { toTransaction } from "@/lib/transactions";
 import type { SharedBalance } from "@/types/finance";
@@ -22,7 +23,7 @@ export default async function HomePage() {
   const { supabase, user } = await requireUser();
   await supabase.rpc("materialize_due_recurring_transactions");
 
-  const [profileResult, transactionResult, groupResult, balanceResult] = await Promise.all([
+  const [profileResult, transactionResult, groupResult, balanceResult, budgetItems] = await Promise.all([
     supabase.from("profiles").select("display_name").eq("id", user.id).single(),
     supabase
       .from("transactions")
@@ -33,6 +34,7 @@ export default async function HomePage() {
       .limit(50),
     supabase.from("groups").select("id,name").is("archived_at", null),
     supabase.from("group_member_balances").select("group_id,user_id,balance_cents").eq("user_id", user.id),
+    readAllPages((from, to) => supabase.from("budget_items").select("id,name,category").eq("user_id", user.id).is("archived_at", null).order("id").range(from, to)),
   ]);
 
   const groups = groupResult.data ?? [];
@@ -62,8 +64,9 @@ export default async function HomePage() {
     <Dashboard
       initialTransactions={transactions}
       initialSharedBalances={balances}
-      user={{ displayName, initials }}
+      user={{ id: user.id, displayName, initials }}
       dataMode="live"
+      budgetItems={budgetItems.sort((a, b) => a.name.localeCompare(b.name, "es-MX"))}
     />
   );
 }

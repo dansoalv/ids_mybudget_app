@@ -9,6 +9,8 @@ export type QueuedTransaction = {
   category: string;
   type: "income" | "expense";
   occurredAt: string;
+  budgetItemId?: string | null;
+  queuedOwnerId?: string;
   queuedAt: string;
 };
 
@@ -53,6 +55,9 @@ export async function flushTransactionQueue(): Promise<number> {
       if (response.ok || response.status === 409) {
         await db.delete("pendingTransactions", transaction.id);
         synced += 1;
+      } else if (response.status === 403 && (await response.json().catch(() => null))?.code === "QUEUED_ACCOUNT_MISMATCH") {
+        // Keep the entry for its original account and continue with later entries.
+        continue;
       } else if (response.status === 400 || response.status === 422) {
         // Invalid entries should not loop forever. Auth failures are retained for the next login.
         await db.delete("pendingTransactions", transaction.id);

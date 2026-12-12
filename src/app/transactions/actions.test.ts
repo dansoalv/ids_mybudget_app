@@ -62,4 +62,22 @@ describe("personal transaction actions", () => {
     expect(deleteRow).toHaveBeenCalledOnce();
     expect(is).toHaveBeenCalledWith("group_id", null);
   });
+
+  it("desvincula un rubro al cambiar un gasto a ingreso y vuelve al historial filtrado", async () => {
+    const formData = new FormData();
+    formData.set("id", "0d1a8499-a6d0-457b-89a5-2dc538523248");
+    formData.set("title", "Reembolso");
+    formData.set("amount", "825.50");
+    formData.set("kind", "income");
+    formData.set("category", "food");
+    formData.set("occurredOn", "2026-11-25");
+    formData.set("budgetItemId", "10000000-0000-4000-8000-000000000001");
+    formData.set("month", "2026-11");
+    formData.set("rubro", "10000000-0000-4000-8000-000000000001");
+
+    await expect(updatePersonalTransaction(formData)).rejects.toThrow(
+      "REDIRECT:/transactions?month=2026-11&rubro=10000000-0000-4000-8000-000000000001&success=updated#history",
+    );
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ budget_item_id: null, category: "salary" }));
+  });
 });

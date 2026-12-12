@@ -21,6 +21,7 @@ export type Transaction = {
   scope: TransactionScope;
   category: TransactionCategory;
   occurredAt: string;
+  budgetItemId?: string | null;
   groupName?: string;
 };
 
