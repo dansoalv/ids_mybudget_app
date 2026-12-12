@@ -24,6 +24,7 @@ export function toTransaction(row: TransactionRow, groupName?: string): Transact
       ? (row.category as TransactionCategory)
       : "other",
     occurredAt: row.occurred_at,
+    budgetItemId: row.budget_item_id ?? null,
     groupName,
   };
 }

@@ -17,6 +17,8 @@ export const createTransactionSchema = z.object({
 
 export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
 
+export const budgetItemIdSchema = z.uuid().nullish();
+
 export const persistedTransactionSchema = z.object({
   id: z.uuid(),
   title: z.string().trim().min(2).max(120),
@@ -31,4 +33,6 @@ export const persistedTransactionSchema = z.object({
   ]),
   type: z.enum(["income", "expense"]),
   occurredAt: z.iso.datetime(),
+  budgetItemId: budgetItemIdSchema,
+  queuedOwnerId: z.uuid().optional(),
 });

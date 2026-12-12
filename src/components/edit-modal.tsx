@@ -11,6 +11,7 @@ type EditModalProps = {
   triggerLabel: string;
   triggerClassName?: string;
   icon?: "edit" | "settings";
+  defaultOpen?: boolean;
   children: React.ReactNode;
 };
 
@@ -20,9 +21,10 @@ export function EditModal({
   triggerLabel,
   triggerClassName,
   icon = "edit",
+  defaultOpen = false,
   children,
 }: EditModalProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const titleId = useId();
   const descriptionId = useId();
   const TriggerIcon = icon === "settings" ? Settings2 : Pencil;

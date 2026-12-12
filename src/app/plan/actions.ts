@@ -5,12 +5,119 @@ import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
 import { readBillingAccess } from "@/lib/billing/entitlements";
+import { parsePlanMonth } from "@/lib/monthly-plan";
+import type { PlanFormState } from "./plan-form";
 
 const budgetSchema = z.object({
   month: z.string().regex(/^\d{4}-\d{2}-01$/),
   category: z.enum(["food", "home", "transport", "entertainment", "other"]),
   amount: z.coerce.number().positive().max(100_000_000),
 });
+
+const monthSchema = z.iso.date().refine((value) => parsePlanMonth(value.slice(0, 7)) === value);
+const moneySchema = z.string().regex(/^\d+(\.\d{1,2})?$/).transform((value) => Math.round(Number(value) * 100))
+  .pipe(z.int().min(0).max(10_000_000_000));
+const categorySchema = budgetSchema.shape.category;
+const emptyToNull = (value: unknown) => value === "" ? null : value;
+const settingsSchema = z.object({
+  month: monthSchema,
+  income: moneySchema,
+  frequency: z.enum(["monthly", "semimonthly", "weekly"]),
+  weekday: z.coerce.number().int().min(1).max(7).optional(),
+}).refine(({ frequency, weekday }) => frequency !== "weekly" || weekday !== undefined);
+const lineSchema = z.object({
+  month: monthSchema,
+  itemId: z.preprocess(emptyToNull, z.uuid().nullable()),
+  name: z.preprocess(emptyToNull, z.string().trim().min(2).max(120).nullable()),
+  category: z.preprocess(emptyToNull, categorySchema.nullable()),
+  kind: z.enum(["fixed", "variable"]),
+  amount: moneySchema.pipe(z.number().positive()),
+  dueDay: z.preprocess(emptyToNull, z.coerce.number().int().min(1).max(31).nullable()),
+}).refine(({ itemId, name, category }) => itemId !== null || (name !== null && category !== null));
+
+function planResult(month: unknown, status: string, value: string, extras?: Record<string, string>): never {
+  const date = monthSchema.safeParse(month);
+  const query = new URLSearchParams({ [status]: value, ...extras });
+  if (date.success) query.set("month", date.data.slice(0, 7));
+  redirect(`/plan?${query}`);
+}
+
+function invalidFields(error: z.ZodError, messages: Record<string, string>): PlanFormState {
+  return { fields: Object.fromEntries(error.issues.map(({ path }) => {
+    const field = String(path[0] ?? "form");
+    return [field, messages[field] ?? messages.form ?? "Revisa los datos del formulario."];
+  })) };
+}
+
+export async function savePlanSettings(_state: PlanFormState, formData: FormData): Promise<PlanFormState> {
+  const result = settingsSchema.safeParse(Object.fromEntries(formData));
+  if (!result.success) return invalidFields(result.error, {
+    income: "Ingreso neto mensual: captura un importe válido de hasta dos decimales.",
+    frequency: "Frecuencia de cobro: elige una opción.",
+    weekday: "Día de pago: elige un día de la semana.",
+    form: "Revisa el mes y el día de pago.",
+  });
+  const { month, income, frequency, weekday } = result.data;
+  const { supabase, user } = await requireUser();
+  const { error } = await supabase.from("budget_months").upsert({
+    user_id: user.id, month, income_cents: income, frequency, weekday: frequency === "weekly" ? weekday : null,
+  }, { onConflict: "user_id,month" });
+  if (error) return { error: "No pudimos guardar la configuración." };
+  planResult(month, "success", "settings");
+}
+
+export async function savePlanLine(_state: PlanFormState, formData: FormData): Promise<PlanFormState> {
+  const result = lineSchema.safeParse(Object.fromEntries(formData));
+  if (!result.success) return invalidFields(result.error, {
+    name: "Nombre: usa entre 2 y 120 caracteres.", category: "Categoría: elige una opción.",
+    amount: "Monto mensual: captura un importe mayor a cero de hasta dos decimales.",
+    dueDay: "Vencimiento: usa un día entre 1 y 31.",
+    form: "Revisa los datos del rubro.",
+  });
+  const { month, itemId, name, category, kind, amount, dueDay } = result.data;
+  const { supabase } = await requireUser();
+  const { error } = await supabase.rpc("save_personal_budget_line", {
+    p_month: month, p_item_id: itemId, p_name: name, p_category: category,
+    p_kind: kind, p_amount_cents: amount, p_due_day: kind === "fixed" ? dueDay : null,
+  });
+  if (error) return { error: error.message === "BUDGET_ITEM_ARCHIVED" ? "El rubro está archivado." : "No pudimos guardar el rubro." };
+  planResult(month, "success", "line");
+}
+
+export async function removePlanLine(formData: FormData) {
+  const month = monthSchema.safeParse(formData.get("month"));
+  const id = z.uuid().safeParse(formData.get("itemId"));
+  if (!month.success || !id.success) planResult(formData.get("month"), "error", "Rubro inválido.");
+  const { supabase, user } = await requireUser();
+  const { error } = await supabase.from("budget_month_lines").delete()
+    .eq("user_id", user.id).eq("month", month.data).eq("budget_item_id", id.data);
+  if (error) planResult(month.data, "error", "No pudimos quitar el rubro del mes.");
+  planResult(month.data, "success", "line-removed");
+}
+
+export async function archivePlanItem(formData: FormData) {
+  const month = formData.get("month");
+  const id = z.uuid().safeParse(formData.get("itemId"));
+  if (!id.success) planResult(month, "error", "Rubro inválido.");
+  const { supabase, user } = await requireUser();
+  const { error } = await supabase.from("budget_items").update({ archived_at: new Date().toISOString() })
+    .eq("user_id", user.id).eq("id", id.data).is("archived_at", null);
+  if (error) planResult(month, "error", "No pudimos archivar el rubro.");
+  planResult(month, "success", "archived");
+}
+
+export async function copyPlanMonth(_state: PlanFormState, formData: FormData): Promise<PlanFormState> {
+  const month = monthSchema.safeParse(formData.get("month"));
+  const source = monthSchema.safeParse(formData.get("source"));
+  if (!month.success || !source.success || source.data >= month.data) {
+    return { fields: { source: "Mes de origen: elige un mes anterior para copiar." } };
+  }
+  const { supabase } = await requireUser();
+  const { data, error } = await supabase.rpc("copy_personal_budget_month", { p_source_month: source.data, p_target_month: month.data });
+  if (error) return { error: error.code === "23505" ? "El mes ya tiene un presupuesto." : "No pudimos copiar el presupuesto." };
+  const skipped = data?.filter(Boolean).join(", ").slice(0, 400);
+  planResult(month.data, "success", "copied", skipped ? { skipped } : undefined);
+}
 
 const recurringSchema = z.object({
   title: z.string().trim().min(2).max(120),
@@ -24,20 +131,16 @@ const recurringSchema = z.object({
   message: "La categoría Ingresos sólo se usa para entradas",
 });
 
-function fail(message: string): never {
-  redirect(`/plan?error=${encodeURIComponent(message)}#plus-tools`);
-}
-
-async function requirePlus() {
+async function requirePlus(month: unknown) {
   const context = await requireUser();
   const access = await readBillingAccess(context.supabase, context.user.id);
-  if (!access.hasPlus) fail("Esta herramienta necesita el plan Plus");
+  if (!access.hasPlus) planResult(month, "error", "Esta herramienta necesita el plan Plus.");
   return context;
 }
 
 export async function saveMonthlyBudget(formData: FormData) {
   const parsed = budgetSchema.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) fail("Revisa la categoría y el importe del presupuesto");
+  if (!parsed.success) planResult(formData.get("month"), "error", "Revisa la categoría y el importe del presupuesto.");
 
   const { supabase, user } = await requireUser();
   const { error } = await supabase.from("monthly_budgets").upsert({
@@ -47,13 +150,14 @@ export async function saveMonthlyBudget(formData: FormData) {
     limit_cents: Math.round(parsed.data.amount * 100),
   }, { onConflict: "user_id,month,category" });
 
-  if (error) fail("No pudimos guardar el presupuesto");
-  redirect("/plan?success=budget#plus-tools");
+  if (error) planResult(parsed.data.month, "error", "No pudimos guardar el presupuesto.");
+  planResult(parsed.data.month, "success", "budget");
 }
 
 export async function deleteMonthlyBudget(formData: FormData) {
   const id = z.uuid().safeParse(formData.get("id"));
-  if (!id.success) fail("Presupuesto inválido");
+  const month = formData.get("month");
+  if (!id.success) planResult(month, "error", "Presupuesto inválido.");
 
   const { supabase, user } = await requireUser();
   const { data, error } = await supabase
@@ -64,15 +168,16 @@ export async function deleteMonthlyBudget(formData: FormData) {
     .select("id")
     .maybeSingle();
 
-  if (error || !data) fail("No pudimos eliminar el límite");
-  redirect("/plan?success=budget-deleted#plus-tools");
+  if (error || !data) planResult(month, "error", "No pudimos eliminar el límite.");
+  planResult(month, "success", "budget-deleted");
 }
 
 export async function createRecurringTransaction(formData: FormData) {
+  const month = formData.get("month");
   const parsed = recurringSchema.safeParse(Object.fromEntries(formData));
-  if (!parsed.success) fail("Revisa los datos del movimiento recurrente");
+  if (!parsed.success) planResult(month, "error", "Revisa los datos del movimiento recurrente.");
 
-  const { supabase, user } = await requirePlus();
+  const { supabase, user } = await requirePlus(month);
   const { error } = await supabase.from("recurring_transactions").insert({
     user_id: user.id,
     title: parsed.data.title,
@@ -85,22 +190,23 @@ export async function createRecurringTransaction(formData: FormData) {
     reminder_days_before: parsed.data.reminderDaysBefore,
   });
 
-  if (error) fail("No pudimos crear el movimiento recurrente");
+  if (error) planResult(month, "error", "No pudimos crear el movimiento recurrente.");
   await supabase.rpc("materialize_due_recurring_transactions");
-  redirect("/plan?success=recurring#plus-tools");
+  planResult(month, "success", "recurring");
 }
 
 export async function deleteRecurringTransaction(formData: FormData) {
+  const month = formData.get("month");
   const id = z.uuid().safeParse(formData.get("id"));
-  if (!id.success) fail("Movimiento recurrente inválido");
+  if (!id.success) planResult(month, "error", "Movimiento recurrente inválido.");
 
-  const { supabase, user } = await requirePlus();
+  const { supabase, user } = await requirePlus(month);
   const { error } = await supabase
     .from("recurring_transactions")
     .delete()
     .eq("id", id.data)
     .eq("user_id", user.id);
 
-  if (error) fail("No pudimos eliminar el movimiento recurrente");
-  redirect("/plan?success=deleted#plus-tools");
+  if (error) planResult(month, "error", "No pudimos eliminar el movimiento recurrente.");
+  planResult(month, "success", "deleted");
 }

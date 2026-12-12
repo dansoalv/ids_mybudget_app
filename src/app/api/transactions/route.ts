@@ -21,6 +21,9 @@ export async function POST(request: Request) {
   }
 
   const transaction = parsed.data;
+  if (transaction.queuedOwnerId && transaction.queuedOwnerId !== userId) {
+    return NextResponse.json({ code: "QUEUED_ACCOUNT_MISMATCH" }, { status: 403 });
+  }
   const { data, error } = await supabase
     .from("transactions")
     .insert({
@@ -33,6 +36,7 @@ export async function POST(request: Request) {
       amount_cents: transaction.amountCents,
       currency: "MXN",
       occurred_at: transaction.occurredAt,
+      budget_item_id: transaction.type === "expense" ? transaction.budgetItemId ?? null : null,
     })
     .select()
     .single();
