@@ -245,9 +245,29 @@ export type Database = {
         Row: {
           user_id: string; month: string; budget_item_id: string; name: string; category: string;
           kind: "fixed" | "variable"; amount_cents: number; due_day: number | null;
+          tag_id: string | null; category_label: string | null;
         };
-        Insert: Omit<Database["public"]["Tables"]["budget_month_lines"]["Row"], "due_day"> & { due_day?: number | null };
+        Insert: Omit<Database["public"]["Tables"]["budget_month_lines"]["Row"], "due_day" | "tag_id" | "category_label">
+          & { due_day?: number | null; tag_id?: string | null; category_label?: string | null };
         Update: Partial<Database["public"]["Tables"]["budget_month_lines"]["Insert"]>;
+        Relationships: [];
+      };
+      budget_cards: {
+        Row: { user_id: string; id: string; name: string };
+        Insert: { user_id: string; id?: string; name: string };
+        Update: { name?: string };
+        Relationships: [];
+      };
+      budget_tags: {
+        Row: { user_id: string; id: string; name: string; card_id: string | null };
+        Insert: { user_id: string; id?: string; name: string; card_id?: string | null };
+        Update: { name?: string; card_id?: string | null };
+        Relationships: [];
+      };
+      budget_reserve_checks: {
+        Row: { user_id: string; month: string; period_key: string; group_key: string; signature: string };
+        Insert: Database["public"]["Tables"]["budget_reserve_checks"]["Row"];
+        Update: { signature?: string };
         Relationships: [];
       };
       monthly_budgets: {
@@ -374,6 +394,13 @@ export type Database = {
       };
     };
     Functions: {
+      save_budget_envelope_line: {
+        Args: Database["public"]["Functions"]["save_personal_budget_line"]["Args"] & {
+          p_tag_id: string | null; p_category_label: string | null;
+        };
+        Returns: string;
+      };
+      copy_budget_month_with_tags: Database["public"]["Functions"]["copy_personal_budget_month"];
       save_personal_budget_line: {
         Args: {
           p_month: string; p_item_id: string | null; p_name: string | null; p_category: string | null;

@@ -7,6 +7,7 @@ import {
 } from "@/lib/monthly-plan";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { readAllPages } from "@/lib/read-all-pages";
+import type { PlanCard, PlanTag, ReserveCheck } from "@/lib/plan-envelopes";
 
 export type PlanItem = { id: string; name: string; category: string; archived_at: string | null };
 export type MonthlyPlanData = {
@@ -19,6 +20,9 @@ export type MonthlyPlanData = {
   actuals: ActualGroup[];
   history: { month: string; plannedCents: number | null; spentCents: number }[];
   sources: string[];
+  cards: PlanCard[];
+  tags: PlanTag[];
+  checks: ReserveCheck[];
 };
 
 const actualGroupsSchema = z.array(z.object({
@@ -30,7 +34,7 @@ const actualGroupsSchema = z.array(z.object({
 
 const demoFuelId = "10000000-0000-4000-8000-000000000002";
 const demoLines: PlannedLine[] = [
-  { id: "10000000-0000-4000-8000-000000000001", name: "Teléfono", category: "home", kind: "fixed", amountCents: 70_000, dueDay: 20 },
+  { id: "10000000-0000-4000-8000-000000000001", name: "Teléfono", category: "home", categoryLabel: "Personal", tagId: "10000000-0000-4000-8000-000000000010", kind: "fixed", amountCents: 70_000, dueDay: 20 },
   { id: demoFuelId, name: "Gasolina", category: "transport", kind: "variable", amountCents: 360_000, dueDay: null },
   { id: "10000000-0000-4000-8000-000000000003", name: "Súper", category: "food", kind: "variable", amountCents: 400_000, dueDay: null },
   { id: "10000000-0000-4000-8000-000000000004", name: "Gastos personales", category: "other", kind: "variable", amountCents: 400_000, dueDay: null },
@@ -57,6 +61,9 @@ export async function readMonthlyPlan(month: string): Promise<MonthlyPlanData> {
         spentCents: entry === demoMonth ? 300_000 : 0,
       })),
       sources: [],
+      cards: configured ? [{ id: "10000000-0000-4000-8000-000000000020", name: "Tarjeta de ejemplo" }] : [],
+      tags: configured ? [{ id: "10000000-0000-4000-8000-000000000010", name: "Suscripciones", card_id: "10000000-0000-4000-8000-000000000020" }] : [],
+      checks: [],
     };
   }
 
@@ -64,14 +71,17 @@ export async function readMonthlyPlan(month: string): Promise<MonthlyPlanData> {
   const recurringResult = await supabase.rpc("materialize_due_recurring_transactions");
   if (recurringResult.error) throw new Error("No se pudieron actualizar los movimientos recurrentes");
 
-  const [configuration, items, lines, legacy, actualsResult, totals, sources] = await Promise.all([
+  const [configuration, items, lines, legacy, actualsResult, totals, sources, cards, tags, checks] = await Promise.all([
     supabase.from("budget_months").select("income_cents,frequency,weekday").eq("user_id", user.id).eq("month", month).maybeSingle(),
     readAllPages((from, to) => supabase.from("budget_items").select("id,name,category,archived_at").eq("user_id", user.id).order("id").range(from, to)),
-    readAllPages((from, to) => supabase.from("budget_month_lines").select("budget_item_id,name,category,kind,amount_cents,due_day").eq("user_id", user.id).eq("month", month).order("budget_item_id").range(from, to)),
+    readAllPages((from, to) => supabase.from("budget_month_lines").select("budget_item_id,name,category,kind,amount_cents,due_day,tag_id,category_label").eq("user_id", user.id).eq("month", month).order("budget_item_id").range(from, to)),
     supabase.from("monthly_budgets").select("id,category,limit_cents").eq("user_id", user.id).eq("month", month).order("category"),
     supabase.rpc("get_personal_plan_actuals", { p_end_month: month, p_month_count: months.length }),
     supabase.rpc("get_personal_plan_history", { p_first_month: firstMonth, p_last_month: month }),
     readAllPages((from, to) => supabase.from("budget_months").select("month").eq("user_id", user.id).lt("month", month).order("month", { ascending: false }).range(from, to)),
+    readAllPages((from, to) => supabase.from("budget_cards").select("id,name").eq("user_id", user.id).order("name").order("id").range(from, to)),
+    readAllPages((from, to) => supabase.from("budget_tags").select("id,name,card_id").eq("user_id", user.id).order("name").order("id").range(from, to)),
+    readAllPages((from, to) => supabase.from("budget_reserve_checks").select("period_key,group_key,signature").eq("user_id", user.id).eq("month", month).order("period_key").order("group_key").range(from, to)),
   ]);
   if ([configuration, legacy, actualsResult, totals].some(({ error }) => error)) {
     throw new Error("No se pudo consultar el presupuesto mensual");
@@ -93,10 +103,12 @@ export async function readMonthlyPlan(month: string): Promise<MonthlyPlanData> {
     lines: lines.sort((a, b) => a.name.localeCompare(b.name, "es-MX")).map((line) => ({
       id: line.budget_item_id, name: line.name, category: line.category,
       kind: line.kind, amountCents: line.amount_cents, dueDay: line.due_day,
+      tagId: line.tag_id, categoryLabel: line.category_label,
     })),
     legacyLimits: (legacy.data ?? []).map(({ id, category, limit_cents }) => ({ id, category, amountCents: limit_cents })),
     actuals: actuals.filter((group) => group.month === month),
     history: months.map((entry) => ({ month: entry, plannedCents: plannedByMonth.get(entry) ?? null, spentCents: spentByMonth.get(entry) ?? 0 })),
     sources: sources.map((source) => source.month),
+    cards, tags, checks,
   };
 }

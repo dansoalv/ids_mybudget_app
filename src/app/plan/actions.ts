@@ -1,11 +1,14 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth";
 import { readBillingAccess } from "@/lib/billing/entitlements";
-import { parsePlanMonth } from "@/lib/monthly-plan";
+import { getReserveSchedule, legacyAsLine, parsePlanMonth, planCategories } from "@/lib/monthly-plan";
+import { groupReserves, reservePeriodKey } from "@/lib/plan-envelopes";
+import { readMonthlyPlan } from "@/lib/read-monthly-plan";
 import type { PlanFormState } from "./plan-form";
 
 const budgetSchema = z.object({
@@ -30,6 +33,8 @@ const lineSchema = z.object({
   itemId: z.preprocess(emptyToNull, z.uuid().nullable()),
   name: z.preprocess(emptyToNull, z.string().trim().min(2).max(120).nullable()),
   category: z.preprocess(emptyToNull, categorySchema.nullable()),
+  categoryLabel: z.string().trim().max(60).refine((value) => !value || value.length >= 2).default(""),
+  tagId: z.preprocess(emptyToNull, z.uuid().nullable()).optional(),
   kind: z.enum(["fixed", "variable"]),
   amount: moneySchema.pipe(z.number().positive()),
   dueDay: z.preprocess(emptyToNull, z.coerce.number().int().min(1).max(31).nullable()),
@@ -71,14 +76,18 @@ export async function savePlanLine(_state: PlanFormState, formData: FormData): P
   if (!result.success) return invalidFields(result.error, {
     name: "Nombre: usa entre 2 y 120 caracteres.", category: "Categoría: elige una opción.",
     amount: "Monto mensual: captura un importe mayor a cero de hasta dos decimales.",
+    categoryLabel: "Categoría: usa entre 2 y 60 caracteres.", tagId: "Elige un tag válido.",
     dueDay: "Vencimiento: usa un día entre 1 y 31.",
     form: "Revisa los datos del rubro.",
   });
-  const { month, itemId, name, category, kind, amount, dueDay } = result.data;
+  const { month, itemId, name, category, categoryLabel, tagId, kind, amount, dueDay } = result.data;
+  const normalized = categoryLabel.toLocaleLowerCase("es-MX");
+  const baseCategory = Object.entries(planCategories).find(([, label]) => label.toLocaleLowerCase("es-MX") === normalized)?.[0];
   const { supabase } = await requireUser();
-  const { error } = await supabase.rpc("save_personal_budget_line", {
-    p_month: month, p_item_id: itemId, p_name: name, p_category: category,
+  const { error } = await supabase.rpc("save_budget_envelope_line", {
+    p_month: month, p_item_id: itemId, p_name: name, p_category: baseCategory ?? category,
     p_kind: kind, p_amount_cents: amount, p_due_day: kind === "fixed" ? dueDay : null,
+    p_tag_id: tagId ?? null, p_category_label: baseCategory ? null : categoryLabel || null,
   });
   if (error) return { error: error.message === "BUDGET_ITEM_ARCHIVED" ? "El rubro está archivado." : "No pudimos guardar el rubro." };
   planResult(month, "success", "line");
@@ -113,10 +122,73 @@ export async function copyPlanMonth(_state: PlanFormState, formData: FormData): 
     return { fields: { source: "Mes de origen: elige un mes anterior para copiar." } };
   }
   const { supabase } = await requireUser();
-  const { data, error } = await supabase.rpc("copy_personal_budget_month", { p_source_month: source.data, p_target_month: month.data });
+  const { data, error } = await supabase.rpc("copy_budget_month_with_tags", { p_source_month: source.data, p_target_month: month.data });
   if (error) return { error: error.code === "23505" ? "El mes ya tiene un presupuesto." : "No pudimos copiar el presupuesto." };
   const skipped = data?.filter(Boolean).join(", ").slice(0, 400);
   planResult(month.data, "success", "copied", skipped ? { skipped } : undefined);
+}
+
+const catalogSchema = z.object({
+  month: monthSchema,
+  id: z.preprocess(emptyToNull, z.uuid().nullable()),
+  name: z.string().trim().min(2).max(60),
+});
+
+export async function saveBudgetCard(_state: PlanFormState, formData: FormData): Promise<PlanFormState> {
+  const parsed = catalogSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: "Escribe un alias de 2 a 60 caracteres." };
+  const { month, id, name } = parsed.data;
+  const { supabase, user } = await requireUser();
+  const result = id
+    ? await supabase.from("budget_cards").update({ name }).eq("user_id", user.id).eq("id", id).select("id").maybeSingle()
+    : await supabase.from("budget_cards").insert({ user_id: user.id, name }).select("id").single();
+  if (result.error?.code === "23505") return { error: "Ya tienes una tarjeta con este alias." };
+  if (result.error || !result.data) return { error: "No pudimos guardar la tarjeta." };
+  planResult(month, "success", "card");
+}
+
+export async function saveBudgetTag(_state: PlanFormState, formData: FormData): Promise<PlanFormState> {
+  const parsed = catalogSchema.extend({ cardId: z.preprocess(emptyToNull, z.uuid().nullable()) }).safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: "Revisa el nombre del tag y la tarjeta." };
+  const { month, id, name, cardId } = parsed.data;
+  const { supabase, user } = await requireUser();
+  const result = id
+    ? await supabase.from("budget_tags").update({ name, card_id: cardId }).eq("user_id", user.id).eq("id", id).select("id").maybeSingle()
+    : await supabase.from("budget_tags").insert({ user_id: user.id, name, card_id: cardId }).select("id").single();
+  if (result.error?.code === "23505") return { error: "Ya tienes un tag con este nombre." };
+  if (result.error || !result.data) return { error: "No pudimos guardar el tag." };
+  planResult(month, "success", "tag");
+}
+
+const checkSchema = z.object({
+  month: monthSchema,
+  period: z.string().max(24),
+  group: z.union([z.literal("unassigned"), z.uuid()]),
+  signature: z.string().regex(/^[a-f0-9]{64}$/),
+  checked: z.enum(["yes", "no"]),
+});
+
+export async function setReserveCheck(formData: FormData) {
+  const result = checkSchema.safeParse(Object.fromEntries(formData));
+  if (!result.success) planResult(formData.get("month"), "error", "Revisa el apartado seleccionado.");
+  const { month, period, group, signature, checked } = result.data;
+  const { supabase, user } = await requireUser();
+  const budget = await readMonthlyPlan(month);
+  const lines = [...budget.lines, ...budget.legacyLimits.map(legacyAsLine)];
+  const payPeriod = getReserveSchedule(month, budget.schedule, lines).periods
+    .find(({ date }) => reservePeriodKey(budget.schedule.frequency, date, month) === period);
+  const current = payPeriod && groupReserves(payPeriod.shares, lines, budget.tags).find(({ key }) => key === group);
+  if (budget.incomeCents === null || !current || current.signature !== signature || current.cents <= 0) {
+    planResult(month, "error", "El apartado cambió. Revisa el importe o destino actualizado.");
+  }
+  const resultWrite = checked === "yes"
+    ? await supabase.from("budget_reserve_checks").upsert({
+      user_id: user.id, month, period_key: period, group_key: group, signature,
+    }, { onConflict: "user_id,month,period_key,group_key" })
+    : await supabase.from("budget_reserve_checks").delete().eq("user_id", user.id)
+      .eq("month", month).eq("period_key", period).eq("group_key", group).eq("signature", signature);
+  if (resultWrite.error) planResult(month, "error", "No pudimos actualizar el apartado.");
+  revalidatePath("/plan");
 }
 
 const recurringSchema = z.object({

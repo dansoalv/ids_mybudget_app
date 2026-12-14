@@ -8,11 +8,14 @@ import {
   getReserveSchedule, legacyAsLine, planCategories, shiftPlanMonth, summarizeMonthlyPlan, type PlannedLine,
 } from "@/lib/monthly-plan";
 import type { MonthlyPlanData, PlanItem } from "@/lib/read-monthly-plan";
+import { groupReserves, lineCategory, reservePeriodKey, type PlanTag } from "@/lib/plan-envelopes";
 import {
-  archivePlanItem, copyPlanMonth, deleteMonthlyBudget, removePlanLine, saveMonthlyBudget, savePlanLine, savePlanSettings,
+  archivePlanItem, copyPlanMonth, deleteMonthlyBudget, removePlanLine, saveMonthlyBudget, savePlanLine, savePlanSettings, setReserveCheck,
 } from "./actions";
 import { PlanSettingsFields } from "./plan-settings-fields";
 import { PlanForm } from "./plan-form";
+import { CategoryDashboard, PlanCatalog } from "./plan-envelope-content";
+import { ReserveCheckButton } from "./reserve-check-button";
 
 const panel = "rounded-[1.75rem] border border-ink/10 bg-white p-5 shadow-sm sm:p-7";
 const field = "mt-1.5 min-h-12 w-full rounded-xl border border-ink/15 bg-white px-3 text-base";
@@ -26,6 +29,7 @@ const notices: Record<string, string> = {
   settings: "Configuración del mes guardada.", line: "Rubro guardado.", "line-removed": "Rubro retirado del mes.",
   archived: "Rubro archivado.", copied: "Presupuesto copiado. Revisa el ingreso y los montos de este mes.",
   budget: "Límite anterior actualizado.", "budget-deleted": "Límite anterior eliminado.",
+  card: "Tarjeta guardada.", tag: "Tag guardado.",
 };
 
 function formatDate(date: string, formatter = monthLabel) {
@@ -36,12 +40,14 @@ export function MonthlyPlanContent({ month, data, success, error, skipped }: {
   month: string; data: MonthlyPlanData; success?: string; error?: string; skipped?: string;
 }) {
   const summary = summarizeMonthlyPlan(data.incomeCents, data.lines, data.actuals, data.legacyLimits);
-  const reserve = getReserveSchedule(month, data.schedule, [...data.lines, ...data.legacyLimits.map(legacyAsLine)]);
+  const reserveLines = [...data.lines, ...data.legacyLimits.map(legacyAsLine)];
+  const reserve = getReserveSchedule(month, data.schedule, reserveLines);
   const live = data.mode === "live";
   const configured = data.incomeCents !== null;
   const monthParam = month.slice(0, 7);
   const canCopy = live && !configured && data.legacyLimits.length === 0 && data.sources.length > 0;
   const editable = live && configured;
+  const completion = new Map(data.checks.map((check) => [`${check.period_key}/${check.group_key}`, check.signature]));
 
   return (
     <div className="grid gap-6 sm:gap-8">
@@ -106,18 +112,47 @@ export function MonthlyPlanContent({ month, data, success, error, skipped }: {
         </div>
         {configured ? (
           <>
-            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {reserve.periods.map(({ date, shares, totalCents }, index) => (
-                <details key={date ?? "month"} className="min-w-0 rounded-2xl bg-cream/55 p-4">
-                  <summary className="cursor-pointer font-bold">
-                    <span className="text-sm">{date ? formatDate(date, dayLabel) : "Apartado mensual"}</span>
-                    <span className="mt-1 block text-xl">{formatMoney(totalCents)}</span>
-                  </summary>
-                  {shares.length ? <ul aria-label={`Rubros del apartado ${index + 1}`} className="mt-3 grid gap-2 border-t border-ink/10 pt-3 text-sm">
-                    {shares.map(({ id, name, cents }) => <li key={id} className="flex justify-between gap-3"><span>{name}</span><span className="shrink-0 font-bold">{formatMoney(cents)}</span></li>)}
-                  </ul> : <p className="mt-3 text-sm">Agrega un rubro para calcular el apartado.</p>}
-                </details>
-              ))}
+            <div className={`mt-4 grid gap-3 sm:grid-cols-2 ${data.schedule.frequency === "weekly" ? "lg:grid-cols-3" : ""}`}>
+              {reserve.periods.map(({ date, shares, totalCents }, index) => {
+                const period = reservePeriodKey(data.schedule.frequency, date, month);
+                const groups = groupReserves(shares, reserveLines, data.tags);
+                const isSaved = (group: (typeof groups)[number]) => completion.get(`${period}/${group.key}`) === group.signature;
+                const savedCents = groups.reduce((total, group) => total + (isSaved(group) ? group.cents : 0), 0);
+                const title = data.schedule.frequency === "semimonthly"
+                  ? `${index === 0 ? "Primera" : "Segunda"} quincena`
+                  : date ? "Apartado semanal" : "Apartado mensual";
+                return <section key={period} aria-label={date ? `${title}, ${formatDate(date, dayLabel)}` : title} className="min-w-0 rounded-2xl bg-cream/55 p-4">
+                  <h4 className="text-sm font-extrabold">{title}{date ? ` · ${formatDate(date, dayLabel)}` : ""}</h4>
+                  <p className="mt-1 text-xl font-extrabold">{formatMoney(totalCents)}</p>
+                  {live && totalCents > 0 ? <p className="mt-1 text-sm text-ink/70">{formatMoney(savedCents)} guardados · {formatMoney(totalCents - savedCents)} pendientes</p> : null}
+                  {groups.length ? (
+                    <ul className="mt-3 grid gap-2">
+                      {groups.map((group) => {
+                        const saved = isSaved(group);
+                        const card = data.cards.find(({ id }) => id === group.cardId);
+                        return <li key={group.key} className="min-w-0 rounded-xl border border-ink/10 bg-white px-3 py-2">
+                          <details>
+                            <summary className="cursor-pointer font-bold">
+                              <span className="break-words">{group.name}</span>
+                              <span className="ml-2 inline-block">{formatMoney(group.cents)}</span>
+                            </summary>
+                            <ul className="mt-2 grid gap-2 border-t border-ink/10 pt-2 text-sm">
+                              {group.shares.map(({ id, name, cents }) => <li key={id} className="flex justify-between gap-2"><span className="min-w-0 break-words">{name}</span><strong className="shrink-0">{formatMoney(cents)}</strong></li>)}
+                            </ul>
+                          </details>
+                          <p className="mt-1 break-words text-sm text-ink/70">{card ? `Destino: ${card.name}` : "Sin tarjeta de destino"}</p>
+                          {live && group.cents > 0 ? <form action={setReserveCheck} className="mt-2">
+                            <input type="hidden" name="month" value={month} /><input type="hidden" name="period" value={period} />
+                            <input type="hidden" name="group" value={group.key} /><input type="hidden" name="signature" value={group.signature} />
+                            <input type="hidden" name="checked" value={saved ? "no" : "yes"} />
+                            <ReserveCheckButton saved={saved} label={`Guardado: ${group.name}, ${title.toLocaleLowerCase("es-MX")}${date ? `, ${formatDate(date, dayLabel)}` : ""}`} />
+                          </form> : null}
+                        </li>;
+                      })}
+                    </ul>
+                  ) : <p className="mt-3 text-sm">Agrega un concepto para calcular el apartado.</p>}
+                </section>;
+              })}
             </div>
             {reserve.shortfalls.length ? (
               <ul className="mt-4 grid gap-2 rounded-2xl bg-orange/20 p-4 text-sm">
@@ -127,6 +162,8 @@ export function MonthlyPlanContent({ month, data, success, error, skipped }: {
           </>
         ) : <p className="mt-3 text-sm text-ink/70">Configura el ingreso y la frecuencia de cobro para calcular los apartados.</p>}
       </section>
+
+      {live ? <PlanCatalog month={month} cards={data.cards} tags={data.tags} /> : null}
 
       <div className="grid gap-5 lg:grid-cols-2">
         {(["fixed", "variable"] as const).map((kind) => (
@@ -154,6 +191,8 @@ export function MonthlyPlanContent({ month, data, success, error, skipped }: {
           </li>)}
         </ul>
       </section> : null}
+
+      <CategoryDashboard lines={reserveLines} actuals={data.actuals} income={data.incomeCents} />
 
       <section aria-labelledby="plan-progress" className={panel}>
         <h3 id="plan-progress" className="flex items-center gap-2 text-xl font-extrabold"><ListChecks size={21} aria-hidden="true" />Gasto vs. presupuesto</h3>
@@ -190,27 +229,29 @@ function Metric({ label, cents, empty = "—" }: { label: string; cents: number 
 function PlanLines({ kind, month, data, editable }: { kind: PlannedLine["kind"]; month: string; data: MonthlyPlanData; editable: boolean }) {
   const lines = data.lines.filter((line) => line.kind === kind);
   const available = data.items.filter((item) => !item.archived_at && !data.lines.some((line) => item.id === line.id));
+  const categories = [...new Set([...Object.values(planCategories), ...data.lines.map((line) => lineCategory(line.category, line.categoryLabel))])];
   return <section className={panel}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <h3 className="text-xl font-extrabold">{kind === "fixed" ? "Gastos fijos" : "Presupuestos variables"}</h3>
-      {editable ? <EditModal key={lines.map(({ id }) => id).join(",")} title={kind === "fixed" ? "Agregar gasto fijo" : "Agregar presupuesto variable"} triggerLabel={kind === "fixed" ? "Agregar fijo" : "Agregar variable"}><LineForm month={month} kind={kind} /></EditModal> : null}
+      {editable ? <EditModal key={lines.map(({ id }) => id).join(",")} title={kind === "fixed" ? "Agregar gasto fijo" : "Agregar presupuesto variable"} triggerLabel={kind === "fixed" ? "Agregar fijo" : "Agregar variable"}><LineForm month={month} kind={kind} tags={data.tags} categories={categories} /></EditModal> : null}
     </div>
     {editable && available.length > 0 ? <div className="mt-3">
       <EditModal key={available.map(({ id }) => id).join(",")} title="Añadir rubro existente" triggerLabel="Usar rubro existente">
-        <LineForm month={month} kind={kind} available={available} />
+        <LineForm month={month} kind={kind} available={available} tags={data.tags} categories={categories} />
       </EditModal>
     </div> : null}
     {lines.length === 0 ? <p className="mt-4 text-sm text-ink/65">{kind === "fixed" ? "Ej. teléfono, internet o gimnasio." : "Ej. gasolina, súper o gastos personales."}</p> : (
       <ul className="mt-4 divide-y divide-ink/10">
         {lines.map((line) => {
           const archived = Boolean(data.items.find(({ id }) => id === line.id)?.archived_at);
+          const tag = data.tags.find(({ id }) => id === line.tagId);
           return <li key={line.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="min-w-0">
               <p className="break-words font-bold">{line.name} <span className="whitespace-nowrap">{formatMoney(line.amountCents)}</span></p>
-              <p className="mt-1 text-sm text-ink/65">{legacyAsLine(line).name}{line.dueDay ? ` · Vence el día ${line.dueDay}` : ""}{archived ? " · Archivado" : ""}</p>
+              <p className="mt-1 text-sm text-ink/65">{lineCategory(line.category, line.categoryLabel)}{tag ? ` · ${tag.name}` : ""}{line.dueDay ? ` · Vence el día ${line.dueDay}` : ""}{archived ? " · Archivado" : ""}</p>
             </div>
             {editable ? <EditModal key={JSON.stringify(line) + archived} title={`Editar ${line.name}`} triggerLabel="Editar">
-              <LineForm month={month} kind={kind} line={line} />
+              <LineForm month={month} kind={kind} line={line} tags={data.tags} categories={categories} />
               <div className="mt-4 grid gap-3 border-t border-ink/10 pt-4">
                 <form action={removePlanLine}>
                   <input type="hidden" name="month" value={month} /><input type="hidden" name="itemId" value={line.id} />
@@ -229,7 +270,10 @@ function PlanLines({ kind, month, data, editable }: { kind: PlannedLine["kind"];
   </section>;
 }
 
-function LineForm({ month, kind, line, available }: { month: string; kind: PlannedLine["kind"]; line?: PlannedLine; available?: PlanItem[] }) {
+function LineForm({ month, kind, line, available, tags, categories }: {
+  month: string; kind: PlannedLine["kind"]; line?: PlannedLine; available?: PlanItem[]; tags: PlanTag[]; categories: string[];
+}) {
+  const categoriesId = `plan-categories-${kind}-${line?.id ?? (available ? "reuse" : "new")}`;
   return <PlanForm action={savePlanLine} label="Guardar rubro" buttonClassName={submit}>
     <input type="hidden" name="month" value={month} />
     {available ? <>
@@ -237,9 +281,20 @@ function LineForm({ month, kind, line, available }: { month: string; kind: Plann
       <input type="hidden" name="name" value="" /><input type="hidden" name="category" value="" />
     </> : <>
       <input type="hidden" name="itemId" value={line?.id ?? ""} />
-      <label className="text-sm font-bold">Nombre<input className={field} name="name" defaultValue={line?.name} required minLength={2} maxLength={120} placeholder="Ej. Teléfono" /></label>
-      <label className="text-sm font-bold">Categoría<select className={field} name="category" defaultValue={line?.category ?? "other"}>{Object.entries(planCategories).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+      <label className="text-sm font-bold">Concepto<input className={field} name="name" defaultValue={line?.name} required minLength={2} maxLength={120} placeholder="Ej. Teléfono" /></label>
+      <input type="hidden" name="category" value={line?.category ?? "other"} />
     </>}
+    <label className="text-sm font-bold">Categoría
+      <input className={field} name="categoryLabel" list={categoriesId} maxLength={60} required={!available} minLength={2}
+        defaultValue={line ? lineCategory(line.category, line.categoryLabel) : undefined} placeholder="Ej. Personal, Casa o Ahorro" />
+      <datalist id={categoriesId}>{categories.map((category) => <option key={category} value={category} />)}</datalist>
+    </label>
+    <label className="text-sm font-bold">Tag (opcional)
+      <select className={field} name="tagId" defaultValue={line?.tagId ?? ""}>
+        <option value="">Sin tag</option>
+        {tags.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+    </label>
     {line ? <PlanLineKind initialKind={kind} dueDay={line.dueDay} /> : <>
       <input type="hidden" name="kind" value={kind} />
       {kind === "fixed" ? <DueDayInput /> : <input type="hidden" name="dueDay" value="" />}
