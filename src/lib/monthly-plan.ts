@@ -18,6 +18,8 @@ export type PlannedLine = {
   kind: "fixed" | "variable";
   amountCents: number;
   dueDay: number | null;
+  tagId?: string | null;
+  categoryLabel?: string | null;
 };
 
 export type ActualGroup = {
